@@ -993,7 +993,7 @@ class Pipfile:
     def reset_category(self, category) -> bool:
         """Wipe a category in the Pipfile (preserving its empty section)."""
         p = self.parsed
-        if category in p:
+        if category:
             del p[category]
             p[category] = {}
             self.write_toml(p)
