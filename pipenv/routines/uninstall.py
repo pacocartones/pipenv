@@ -89,15 +89,23 @@ def do_uninstall(project: Project, ctx: RoutineContext):
     if not any([packages, editable_packages, all_dev, all]):
         raise exceptions.PipenvUsageError("No package provided!")
 
-    lockfile_content = None
+    lockfile_content = {}
     stale_hash = None
-    if all_dev:
-        if not project.pipfile.exists:
-            raise exceptions.PipfileNotFound
+    if all_dev and not project.pipfile.exists:
+        raise exceptions.PipfileNotFound
+    if all_dev or not all:
         # Use the same primary lock for the check and both writes. Reading
-        # lockfile.content here could import an unrelated pylock.toml.
+        # lockfile.content here could import an unrelated pylock.toml, and
+        # would write a missing Pipfile.lock with no packages in it.
+        lockfile = project.lockfile
+        from_pylock = lockfile.pylock_is_primary
+        if not from_pylock and lockfile.uses_pylock and not all_dev:
+            # With both formats, pylock.toml can have newer pins than Pipfile.lock.
+            # Without a recorded hash it is another tool's: keep Pipfile.lock then.
+            with suppress(OSError, PylockError):
+                from_pylock = lockfile.pylock_pipfile_hash is not None
         try:
-            if project.lockfile.pylock_is_primary is True:
+            if from_pylock is True:
                 # load_primary synthesizes _meta from today's Pipfile. Use
                 # the recorded hash and packages from the same file instead.
                 path = project.lockfile.pylock_location
@@ -110,12 +118,14 @@ def do_uninstall(project: Project, ctx: RoutineContext):
                 recorded = pylock.pipfile_hash
             else:
                 lockfile_content = project.lockfile.load_primary(repair=False)
-                recorded = lockfile_content.get("_meta", {}).get("hash", {}).get("sha256")
+                meta = lockfile_content.get("_meta") or {}
+                recorded = (meta.get("hash") or {}).get("sha256")
         except (OSError, PylockError) as exc:
             raise exceptions.PipenvException(
                 f"Cannot read the lockfile for uninstall: {exc}"
             ) from exc
 
+    if all_dev:
         dev_packages = project.pipfile.get_section("dev-packages")
         if not dev_packages and not lockfile_content.get("develop"):
             console.print("No \\[dev-packages] to uninstall.")
@@ -123,13 +133,15 @@ def do_uninstall(project: Project, ctx: RoutineContext):
             if not any([packages, editable_packages, all]):
                 return
 
-        # Removing dev packages cannot verify unrelated edits to the Pipfile.
-        # A combined named uninstall also resolves only the selected categories.
-        if recorded != project.pipfile.calculate_hash():
-            stale_hash = recorded or ""
-            err.print(
-                "Lockfile is out of date. Run pipenv lock to refresh it.", style="yellow"
-            )
+    # Removing packages cannot verify unrelated edits to the Pipfile: a named
+    # uninstall resolves only the selected categories and adds nothing to the lock.
+    if lockfile_content and (
+        not project.pipfile.exists or recorded != project.pipfile.calculate_hash()
+    ):
+        stale_hash = recorded or ""
+        err.print(
+            "Lockfile is out of date. Run pipenv lock to refresh it.", style="yellow"
+        )
 
     def write_lock(content):
         meta = project.lockfile.meta()
@@ -144,16 +156,13 @@ def do_uninstall(project: Project, ctx: RoutineContext):
     if not categories:
         categories = ["default"]
 
-    # Reading a missing Pipfile.lock creates it, so take the snapshots first.
+    # Setup can create the Pipfile and its lock, so take the snapshots first.
     pipfile_snapshot = project.pipfile.snapshot()
     lock_snapshots = snapshot_locks(project)
     can_restore = True
     failure = False
 
     try:
-        if lockfile_content is None:
-            lockfile_content = project.lockfile.content
-
         if all_dev:
             console.print(
                 "Un-installing all [yellow]\\[dev-packages][/yellow]...",
@@ -257,7 +266,8 @@ def do_uninstall(project: Project, ctx: RoutineContext):
                 pass  # No lockfile data for this category
 
         # The dev-only path already committed the lock above.
-        if package_args:
+        # Without a lock there is nothing to update; an empty one would look valid.
+        if package_args and lockfile_content:
             write_lock(lockfile_content)
     except BaseException:
         if can_restore:
