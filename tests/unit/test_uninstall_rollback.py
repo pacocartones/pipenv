@@ -92,6 +92,9 @@ def test_packages_that_do_not_resolve_are_removed_together(
         return dict(deps)
 
     resolve.side_effect = fail_on_either
+    lock = project.lockfile.load()
+    lock["_meta"] = project.lockfile.meta()
+    project.lockfile.write(lock)
 
     with pytest.raises(SystemExit) as caught:
         do_uninstall(project, RoutineContext.from_cli(packages=("six", "idna")))
@@ -409,3 +412,89 @@ def test_all_dev_does_not_certify_unresolved_changes(project, pip_uninstall):
     assert project.lockfile.load()["develop"] == {}
     assert project.lockfile.hash() != project.pipfile.calculate_hash()
     pip_uninstall.assert_not_called()
+
+
+@pytest.mark.parametrize("lock_format", ["pipfile", "pylock", "both"])
+@pytest.mark.parametrize("flags", [{"packages": ("six",)}, {"all": True}])
+def test_uninstall_without_a_lock_creates_none(
+    project, resolve, pip_uninstall, monkeypatch, lock_format, flags
+):
+    monkeypatch.setattr("pipenv.routines.uninstall.do_purge", mock.Mock())
+    monkeypatch.setattr("pipenv.routines.uninstall.sys.exit", mock.Mock())
+    settings = f'[pipenv]\nlock_format = "{lock_format}"\n\n'.encode()
+    Path("Pipfile").write_bytes(settings + PIPFILE)
+    Path("Pipfile.lock").unlink()
+
+    do_uninstall(project, RoutineContext.from_cli(**flags))
+
+    assert ("six" in project.pipfile.get_section("packages")) == ("all" in flags)
+    # An empty lock with the hash of this Pipfile would install nothing.
+    assert not Path("Pipfile.lock").exists()
+    assert not Path("pylock.toml").exists()
+
+
+def test_uninstall_uses_primary_lock_with_unrelated_pylock(
+    project, resolve, pip_uninstall
+):
+    foreign = b'lock-version = "1.0"\ncreated-by = "other"\npackages = []\n'
+    Path("pylock.toml").write_bytes(foreign)
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",)))
+
+    assert caught.value.code == 0
+    lock = project.lockfile.load()
+    assert set(lock["default"]) == {"idna"}
+    assert set(lock["develop"]) == {"pytest"}
+    assert set(lock["docs"]) == {"sphinx"}
+    assert Path("pylock.toml").read_bytes() == foreign
+
+
+def test_uninstall_with_an_unreadable_pylock_changes_nothing(project, pip_uninstall):
+    Path("Pipfile.lock").unlink()
+    Path("pylock.toml").write_text("not a lock")
+
+    with pytest.raises(PipenvException, match="pylock.toml"):
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",)))
+
+    assert Path("Pipfile").read_bytes() == PIPFILE
+    assert Path("pylock.toml").read_text() == "not a lock"
+    assert not Path("Pipfile.lock").exists()
+    pip_uninstall.assert_not_called()
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_uninstall_does_not_certify_unresolved_changes(
+    project, resolve, pip_uninstall, capsys, edited
+):
+    lock = project.lockfile.load()
+    lock["_meta"] = project.lockfile.meta()
+    project.lockfile.write(lock)
+    if edited:
+        project.pipfile.write_toml(
+            {"packages": {"six": "*", "idna": "*", "new-package": "*"}}
+        )
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",)))
+
+    assert caught.value.code == 0
+    assert set(project.lockfile.load()["default"]) == {"idna"}
+    assert (project.lockfile.hash() != project.pipfile.calculate_hash()) == edited
+    assert ("Lockfile is out of date" in capsys.readouterr().err) == edited
+
+
+def test_uninstall_records_the_hash_a_pylock_does_not_have(
+    project, resolve, pip_uninstall
+):
+    Path("Pipfile").write_bytes(b'[pipenv]\nlock_format = "pylock"\n\n' + PIPFILE)
+    Path("Pipfile.lock").unlink()
+    Path("pylock.toml").write_text(
+        'lock-version = "1.0"\ncreated-by = "other"\npackages = []\n'
+    )
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",)))
+
+    assert caught.value.code == 0
+    assert project.lockfile.pylock_pipfile_hash == project.pipfile.calculate_hash()
