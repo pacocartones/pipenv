@@ -5,7 +5,6 @@ import shutil
 import sys
 import warnings
 from collections import defaultdict
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -586,18 +585,6 @@ def restore_project_files(project, pipfile_snapshot, lock_snapshots) -> None:
                     f.write(content)
         except OSError as error:
             _LOGGER.warning("Could not restore %s: %s", path, error)
-
-
-@contextmanager
-def restore_files_on_failure(project):
-    """Put the Pipfile and the lock files back if the block does not finish."""
-    pipfile_snapshot = project.pipfile.snapshot()
-    lock_snapshots = snapshot_locks(project)
-    try:
-        yield
-    except BaseException:
-        restore_project_files(project, pipfile_snapshot, lock_snapshots)
-        raise
 
 
 def do_install(project, ctx: RoutineContext) -> None:
