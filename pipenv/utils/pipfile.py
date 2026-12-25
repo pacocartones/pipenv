@@ -584,6 +584,10 @@ class Pipfile:
         self._newlines = DEFAULT_NEWLINES
         self._parsed_cache = None
         self._parsed_mtime_ns = None
+        # What the snapshot or a later write of pipenv left in the file.
+        self._known_content = None
+        # Set when a failed command left an edit of somebody else in place.
+        self.keeps_edit = False
 
     # ---- location / existence / name -------------------------------------
 
@@ -872,14 +876,28 @@ class Pipfile:
         is_pipfile = Path(path).resolve() == Path(self.location).resolve()
         newlines = self._newlines if is_pipfile else DEFAULT_NEWLINES
         formatted_data = cleanup_toml(formatted_data)
-        with open(path, "w", encoding="utf-8", newline=newlines) as f:
-            f.write(formatted_data)
+        known = is_pipfile and not self.edited_since_snapshot()
+        try:
+            with open(path, "w", encoding="utf-8", newline=newlines) as f:
+                f.write(formatted_data)
+        finally:
+            # A write that stopped half-way is still pipenv's own.
+            if known:
+                self._known_content = self._read_bytes()
         if is_pipfile:
             self._parsed_cache = None
             self._parsed_mtime_ns = None
 
     def snapshot(self) -> bytes | None:
         """Return the Pipfile's raw bytes (``None`` if it doesn't exist)."""
+        self._known_content = self._read_bytes()
+        return self._known_content
+
+    def edited_since_snapshot(self) -> bool:
+        """``True`` if something other than pipenv changed the file since."""
+        return self._read_bytes() != self._known_content
+
+    def _read_bytes(self) -> bytes | None:
         try:
             return Path(self.location).read_bytes()
         except FileNotFoundError:

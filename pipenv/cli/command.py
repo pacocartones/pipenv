@@ -148,6 +148,7 @@ def cmd_remove(args, state):
 
 
 def cmd_upgrade(args, state):
+    from pipenv.routines.install import restore_files_on_failure
     from pipenv.routines.update import upgrade
     from pipenv.utils.project import ensure_project
 
@@ -156,28 +157,30 @@ def cmd_upgrade(args, state):
     else:
         apply_default_categories(args, state)
 
-    ensure_project(
-        state.project,
-        python=state.python,
-        pypi_mirror=state.pypi_mirror,
-        warn=(not state.quiet),
-        site_packages=state.site_packages,
-        clear=state.clear,
-    )
+    # Setup can create the Pipfile, so it runs after the snapshots.
+    with restore_files_on_failure(state.project):
+        ensure_project(
+            state.project,
+            python=state.python,
+            pypi_mirror=state.pypi_mirror,
+            warn=(not state.quiet),
+            site_packages=state.site_packages,
+            clear=state.clear,
+        )
 
-    upgrade(
-        state.project,
-        pre=state.installstate.pre,
-        packages=state.installstate.packages,
-        editable_packages=state.installstate.editables,
-        categories=state.installstate.categories,
-        index_url=state.index,
-        dev=state.installstate.dev,
-        system=state.system,
-        lock_only=state.installstate.lock_only,
-        extra_pip_args=state.installstate.extra_pip_args,
-        resolver=state.resolver,
-    )
+        upgrade(
+            state.project,
+            pre=state.installstate.pre,
+            packages=state.installstate.packages,
+            editable_packages=state.installstate.editables,
+            categories=state.installstate.categories,
+            index_url=state.index,
+            dev=state.installstate.dev,
+            system=state.system,
+            lock_only=state.installstate.lock_only,
+            extra_pip_args=state.installstate.extra_pip_args,
+            resolver=state.resolver,
+        )
 
 
 def cmd_uninstall(args, state):
