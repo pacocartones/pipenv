@@ -1,0 +1,40 @@
+# Fork-only proof, never sent upstream. scripts/fork_proof.py --kit py fills the @...@ and pushes this file alone to a new
+# branch of our fork, beside proof_kit.py (its docstring says what each part checks).
+name: pc-proof
+on:
+  push:
+    branches: ["pc/r165-AD1-proof"]
+permissions:
+  contents: read
+env:
+  KIT: py
+  BASE: "ef8412238693293eeaee85bbe1f9f0a0c712fd2f"
+  RED: "af5ec4b0d415ebf2f78a7a1acba35a5278c77cca"
+  GREEN: "25ab4c17fe30208ebd4fbca86fb822ba18779109"
+  REVERT: "b9ec49108b4dcba487cf4b7a3a6e6dc37e9aa455"
+  MUTATION: ""
+  SETUP: "git submodule update -q --init --recursive && python -m pip install -q --upgrade pip setuptools wheel && python -m pip install -q -e \".[tests,dev]\" pytest-cov pytz semver"
+  RUNNER: "python -m pytest"
+  TEST: "tests/unit/test_uninstall_rollback.py -k 'all_dev_with or all_dev_updates'"
+  REASON: "NonExistentKey"
+  REPEAT: "10"
+  SUITE: "PIPENV_NOSPIN=1 CI=1 PYPI_VENDOR_DIR=./tests/pypi/ python -m pytest -ra -n auto tests/unit tests/integration/test_uninstall.py tests/integration/test_uninstall_dev.py"
+  CASES: "cases.py"
+jobs:
+  proof:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["alone", "suite-red", "suite-green", "cases"]
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: kit, persist-credentials: false}
+      - uses: actions/checkout@v7
+        with: {path: src, ref: "25ab4c17fe30208ebd4fbca86fb822ba18779109", fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12"}
+      - run: /usr/bin/python3 -X utf8 "$GITHUB_WORKSPACE/kit/proof_kit.py" "${{ matrix.part }}"
+        working-directory: src
