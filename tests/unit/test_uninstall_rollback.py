@@ -5,7 +5,7 @@ from unittest import mock
 
 import pytest
 
-from pipenv.exceptions import PipenvException, PipfileNotFound
+from pipenv.exceptions import PipenvException, PipfileNotFound, ResolutionFailure
 from pipenv.project import Project
 from pipenv.routines.context import RoutineContext
 from pipenv.routines.uninstall import do_uninstall
@@ -707,3 +707,89 @@ def test_uninstall_keeps_the_pins_of_pipfile_lock_with_both_formats(
     assert project.lockfile.hash() == project.pipfile.calculate_hash()
     # A file that cannot be read is written again, so the user must hear of it.
     assert ("will be written again" in capsys.readouterr().err) == warned
+
+
+def _lock_default(project, entries):
+    lock = project.lockfile.load()
+    lock["default"] = entries
+    lock["_meta"] = project.lockfile.meta()
+    project.lockfile.write(lock)
+
+
+@pytest.mark.parametrize(
+    "locked, newest, resolutions",
+    [
+        ({"version": "==1.0"}, {"version": "==2.0"}, 2),
+        ({"git": "url", "ref": "a" * 40}, {"git": "url", "ref": "b" * 40}, 2),
+        ({"version": "==1.0"}, {"version": "==1.0"}, 1),
+    ],
+    ids=["newer-version", "newer-commit", "same-version"],
+)
+def test_uninstall_resolves_the_locked_versions_if_they_are_outdated(
+    project, resolve, pip_uninstall, locked, newest, resolutions
+):
+    shared = {"version": "==1.0"}
+    _lock_default(project, {"six": shared, "idna": locked, "shared-dep": shared})
+    resolve.side_effect = [{"idna": newest}, {"idna": locked, "shared-dep": shared}]
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",)))
+
+    assert caught.value.code == 0
+    assert resolve.call_count == resolutions
+    kept = {"idna", "shared-dep"} if resolutions > 1 else {"idna"}
+    assert set(project.lockfile.load()["default"]) == kept
+
+
+def test_uninstall_pins_what_stays_with_the_extras_of_the_pipfile(
+    project, resolve, pip_uninstall
+):
+    Path("Pipfile").write_text(
+        '[packages]\nsix = "*"\nidna = {version = "*", extras = ["own"]}\n'
+    )
+    pins = {name: {"version": "==1.0"} for name in ("shared-dep", "deep-dep")}
+    idna = {"version": "==1.0", "index": "pypi"}
+    _lock_default(
+        project,
+        {
+            "six": {"version": "==1.0"},
+            "idna": {**idna, "extras": ["own", "six"], "hashes": ["sha256:0"]},
+            **pins,
+        },
+    )
+    newest = {"version": "==2.0"}
+    idna["extras"] = ["own"]
+    resolve.side_effect = [
+        {"idna": newest},
+        {"idna": idna, "shared-dep": newest},
+        {"idna": idna, **pins},
+    ]
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",)))
+
+    assert caught.value.code == 0
+    assert [call.args[0] for call in resolve.call_args_list[1:]] == [
+        {"idna": idna},
+        {"idna": idna, "shared-dep": pins["shared-dep"]},
+    ]
+    assert set(project.lockfile.load()["default"]) == {"idna", *pins}
+
+
+@pytest.mark.parametrize("error", [ResolutionFailure("gone"), RuntimeError("no python")])
+def test_uninstall_keeps_dependencies_it_cannot_check(
+    project, resolve, pip_uninstall, capsys, error
+):
+    Path("Pipfile").write_text('[packages]\n"zope.six" = "*"\nidna = "*"\n')
+    _lock_default(
+        project,
+        {name: {"version": "==1.0"} for name in ("zope.six", "idna", "shared-dep")},
+    )
+    resolve.side_effect = [{"idna": {"version": "==2.0"}}, error]
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("Zope.Six",)))
+
+    assert caught.value.code == 0
+    assert set(project.lockfile.load()["default"]) == {"idna", "shared-dep"}
+    assert "Run pipenv lock" in " ".join(capsys.readouterr().err.split())
