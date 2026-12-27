@@ -148,9 +148,9 @@ def do_update(project, ctx: RoutineContext):
         )
 
 
-def get_reverse_dependencies(project, system=False) -> dict[str, set[tuple[str, str]]]:
+def get_reverse_dependencies(project) -> dict[str, set[tuple[str, str]]]:
     """Get reverse dependencies from the project interpreter's installed metadata."""
-    cmd_args = graph_command(project.venv_locator.python(system=system), "dependents")
+    cmd_args = graph_command(project.venv_locator.python(), "dependents")
     result = run_command(cmd_args, is_verbose=project.s.is_verbose())
     try:
         dependents = json.loads(result.stdout)
