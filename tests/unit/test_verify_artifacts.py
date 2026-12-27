@@ -604,3 +604,65 @@ def test_target_interpreter_controls_wheel_compatibility(tmp_path, monkeypatch):
         house, lock_path=path, environment=PY312, target_python="target-python"
     )
     assert report.exit_code() == 0
+
+
+def _url_record(filename, data):
+    record = wheel_record(filename, data)
+    return {"url": f"https://files.example.com/{filename}", "hashes": record["hashes"]}
+
+
+@pytest.mark.parametrize(
+    "present",
+    ["six-1.11.0.tar.gz", "six-1.11.0-py399-none-any.whl"],
+)
+def test_legacy_lock_needs_a_compatible_wheel(tmp_path, present):
+    data = wheel_bytes(b"not installable here")
+    path = write_pipfile_lock(
+        tmp_path,
+        {
+            "default": {
+                "six": {
+                    "version": "==1.11.0",
+                    "hashes": [f"sha256:{digest(data, 'sha256')}"],
+                }
+            }
+        },
+    )
+    house = tmp_path / "wheelhouse"
+    house.mkdir()
+    (house / present).write_bytes(data)
+    report = verify_artifacts(house, lock_path=path, environment=PY312)
+    assert (report.entries[0].bucket, report.exit_code()) == ("missing", 1)
+
+
+def test_pylock_wheel_without_name_uses_the_url(tmp_path):
+    data = wheel_bytes(b"nameless")
+    wheel = "six-1.11.0+local-py3-none-any.whl"
+    path = write_pylock(
+        tmp_path,
+        [
+            pylock_entry(
+                "six", "1.11.0+local", [_url_record(wheel.replace("+", "%2B"), data)]
+            )
+        ],
+    )
+    house = tmp_path / "wheelhouse"
+    house.mkdir()
+    (house / wheel).write_bytes(data)
+    report = verify_artifacts(house, lock_path=path, environment=PY312)
+    assert (report.entries[0].bucket, report.exit_code()) == ("verified", 0)
+
+
+@pytest.mark.parametrize("gap", ["sdist", "foreign wheel"])
+def test_missing_wheel_is_missing_when_another_file_has_no_hash(tmp_path, gap):
+    wheels = [wheel_record("six-1.11.0-py3-none-any.whl", b"wheel")]
+    entry = pylock_entry("six", "1.11.0", wheels)
+    if gap == "sdist":
+        entry["sdist"] = {"name": "six-1.11.0.tar.gz"}
+    else:
+        wheels.append({"name": "six-1.11.0-py399-none-any.whl"})
+    path = write_pylock(tmp_path, [entry])
+    house = tmp_path / "wheelhouse"
+    house.mkdir()
+    report = verify_artifacts(house, lock_path=path, environment=PY312)
+    assert (report.entries[0].bucket, report.exit_code()) == ("missing", 1)
