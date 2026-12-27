@@ -1,0 +1,40 @@
+# Fork-only proof, never sent upstream. scripts/fork_proof.py --kit py fills the @...@ and pushes this file alone to a new
+# branch of our fork, beside proof_kit.py (its docstring says what each part checks).
+name: pc-proof
+on:
+  push:
+    branches: ["pc/respuestas-43-cases"]
+permissions:
+  contents: read
+env:
+  KIT: py
+  BASE: "1d2c17bffd6c7219fabac46725518da6405dbd75"
+  RED: "590e9d229e95d6dbc2f07c0f7321a535358354fb"
+  GREEN: "590e9d229e95d6dbc2f07c0f7321a535358354fb"
+  REVERT: "590e9d229e95d6dbc2f07c0f7321a535358354fb"
+  MUTATION: ""
+  SETUP: "git submodule update -q --init --recursive && python -m pip install -q --upgrade pip setuptools wheel && python -m pip install -q -e \".[tests,dev]\""
+  RUNNER: ""
+  TEST: ""
+  REASON: ""
+  REPEAT: "1"
+  SUITE: ""
+  CASES: "cases.py"
+jobs:
+  proof:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["cases"]
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: kit, persist-credentials: false}
+      - uses: actions/checkout@v7
+        with: {path: src, ref: "590e9d229e95d6dbc2f07c0f7321a535358354fb", fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.13"}
+      - run: /usr/bin/python3 -X utf8 "$GITHUB_WORKSPACE/kit/proof_kit.py" "${{ matrix.part }}"
+        working-directory: src
