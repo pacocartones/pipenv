@@ -5,7 +5,12 @@ from unittest import mock
 
 import pytest
 
-from pipenv.exceptions import PipenvException, PipfileNotFound
+from pipenv.exceptions import (
+    JSONParseError,
+    PipenvCmdError,
+    PipenvException,
+    PipfileNotFound,
+)
 from pipenv.project import Project
 from pipenv.routines.context import RoutineContext
 from pipenv.routines.uninstall import do_uninstall
@@ -707,3 +712,77 @@ def test_uninstall_keeps_the_pins_of_pipfile_lock_with_both_formats(
     assert project.lockfile.hash() == project.pipfile.calculate_hash()
     # A file that cannot be read is written again, so the user must hear of it.
     assert ("will be written again" in capsys.readouterr().err) == warned
+
+
+def _lock_default(project, entries):
+    lock = project.lockfile.load()
+    lock["default"] = entries
+    lock["_meta"] = project.lockfile.meta()
+    project.lockfile.write(lock)
+
+
+@pytest.mark.parametrize(
+    "locked, newest, kept",
+    [
+        ({"version": "==1.0"}, {"version": "==2.0"}, True),
+        ({"git": "url", "ref": "a" * 40}, {"git": "url", "ref": "b" * 40}, True),
+        ({"version": "==1.0"}, {"version": "==1.0"}, False),
+    ],
+    ids=["newer-version", "newer-commit", "same-version"],
+)
+def test_uninstall_asks_the_environment_about_outdated_pins(
+    project, resolve, pip_uninstall, monkeypatch, locked, newest, kept
+):
+    _lock_default(
+        project,
+        {
+            "six": {"version": "==1.0"},
+            "idna": locked,
+            "shared.dep": {"version": "==1.0"},
+            "six-dep": {"version": "==1.0"},
+        },
+    )
+    resolve.side_effect = lambda deps, **kwargs: {"idna": newest}
+    dependents = mock.Mock(
+        return_value={"shared-dep": {("idna", "Any")}, "six-dep": {("six", "Any")}}
+    )
+    monkeypatch.setattr("pipenv.routines.uninstall.get_reverse_dependencies", dependents)
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",), system=True))
+
+    assert caught.value.code == 0
+    remaining = {"idna", "shared.dep"} if kept else {"idna"}
+    assert set(project.lockfile.load()["default"]) == remaining
+    # The resolution already answers for a pin that is the newest version.
+    assert dependents.mock_calls == ([mock.call(project, system=True)] if kept else [])
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        JSONParseError("startup noise"),
+        PipenvCmdError("python"),
+        OSError("no python"),
+        RuntimeError("location not created nor specified"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_uninstall_keeps_dependencies_it_cannot_check(
+    project, resolve, pip_uninstall, monkeypatch, capsys, error
+):
+    _lock_default(
+        project,
+        {name: {"version": "==1.0"} for name in ("six", "idna", "shared-dep")},
+    )
+    resolve.side_effect = lambda deps, **kwargs: {"idna": {"version": "==2.0"}}
+    monkeypatch.setattr(
+        "pipenv.routines.uninstall.get_reverse_dependencies", mock.Mock(side_effect=error)
+    )
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",)))
+
+    assert caught.value.code == 0
+    assert set(project.lockfile.load()["default"]) == {"idna", "shared-dep"}
+    assert "Run pipenv lock" in " ".join(capsys.readouterr().err.split())
