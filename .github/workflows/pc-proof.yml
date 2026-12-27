@@ -1,0 +1,40 @@
+# Fork-only proof, never sent upstream. scripts/fork_proof.py --kit py fills the @...@ and pushes this file alone to a new
+# branch of our fork, beside proof_kit.py (its docstring says what each part checks).
+name: pc-proof
+on:
+  push:
+    branches: ["pc/c209-UD1-proof"]
+permissions:
+  contents: read
+env:
+  KIT: py
+  BASE: "c53e0e6141584f0d6b2e959b7b75e60f12fbe925"
+  RED: "a1862f68fe2993b24a7a16d68f9e8718caeaf8a4"
+  GREEN: "5a7ff9fee392af69281a85c25726d507548c80de"
+  REVERT: "d86db853d78e68734154ddf1b6d0475e52a4a9ae"
+  MUTATION: ""
+  SETUP: "git submodule update -q --init --recursive && python -m pip install -q --upgrade pip setuptools wheel && python -m pip install -q -e '.[tests,dev]' pytest-cov pytz semver parse"
+  RUNNER: "python -m pytest"
+  TEST: "tests/integration/test_uninstall.py::test_uninstall_keeps_what_the_locked_versions_need"
+  REASON: "shareddep"
+  REPEAT: "10"
+  SUITE: "python -m pytest -ra -n auto tests/unit tests/integration/test_uninstall.py tests/integration/test_graph_extras.py tests/integration/test_outdated_parents.py"
+  CASES: "cases.py"
+jobs:
+  proof:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["alone", "suite-red", "suite-green", "cases"]
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: kit, persist-credentials: false}
+      - uses: actions/checkout@v7
+        with: {path: src, ref: "5a7ff9fee392af69281a85c25726d507548c80de", fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.13"}
+      - run: /usr/bin/python3 -X utf8 "$GITHUB_WORKSPACE/kit/proof_kit.py" "${{ matrix.part }}"
+        working-directory: src
