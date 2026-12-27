@@ -599,15 +599,14 @@ class PurePythonBackend:
         )
 
         category = get_pipfile_category_using_lockfile_section(request.category)
-        if not category or category == "packages":
-            return {}
-
         if request.resolved_default_deps is not None:
             pins = {
                 entry.name: entry.to_lockfile_dict()
                 for entry in request.resolved_default_deps.entries
             }
             specs = get_constraints_from_resolved_deps(pins)
+        elif not category or category == "packages":
+            return {}
         else:
             # A category-only operation can reach the resolver without first
             # locking [packages]. Match pip's fallback to the Pipfile.
