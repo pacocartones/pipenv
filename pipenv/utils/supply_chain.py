@@ -23,7 +23,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from pipenv import pep508checker
 from pipenv.patched.pip._vendor.packaging.markers import (
@@ -403,9 +403,6 @@ def _artifact(ref, kind, notes):
     sanitized = _sanitize_url(url) if isinstance(url, str) and url else None
     if sanitized is None and isinstance(path, str) and path:
         sanitized = path
-    if filename is None and sanitized:
-        # PEP 751 leaves "name" out when the URL or path already ends in it.
-        filename = unquote(sanitized.rsplit("/", 1)[-1]) or None
     hashes: dict[str, str] = {}
     raw_hashes = ref.get("hashes")
     if raw_hashes is not None:
