@@ -657,14 +657,6 @@ class Resolver:
         return finder
 
     @property
-    def uses_default_constraints(self):
-        """Pins from the caller always apply, those of [packages] only elsewhere."""
-        return self.resolved_default_deps is not None or (
-            self.category != "default"
-            and self.project.settings.get("use_default_constraints", True)
-        )
-
-    @property
     def parsed_default_constraints(self):
         if self._parsed_default_constraints is not None:
             return self._parsed_default_constraints
@@ -706,7 +698,10 @@ class Resolver:
             )
         )
 
-        if self.uses_default_constraints:
+        # Only add default constraints for dev packages if setting allows
+        if self.category != "default" and self.project.settings.get(
+            "use_default_constraints", True
+        ):
             constraints.extend(self.parsed_default_constraints)
 
         self._parsed_constraints = constraints
@@ -715,7 +710,7 @@ class Resolver:
     @property
     def default_constraints(self):
         """Get constraints from default section when installing dev packages."""
-        if not self.uses_default_constraints:
+        if not self.project.settings.get("use_default_constraints", True):
             return set()
 
         possible_default_constraints = [
@@ -757,7 +752,10 @@ class Resolver:
         for c in possible_constraints_list:
             constraints_list.add(c)
 
-        if self.uses_default_constraints:
+        # Always use default_constraints when installing dev-packages
+        if self.category != "default" and self.project.settings.get(
+            "use_default_constraints", True
+        ):
             constraints_list |= self.default_constraints
 
         return constraints_list
@@ -1186,7 +1184,6 @@ def _generate_resolution_cache_key(
     pypi_mirror,
     extra_pip_args,
     resolver_backend=None,
-    resolved_default_deps=None,
 ):
     """Generate a cache key for resolution results.
 
@@ -1251,10 +1248,6 @@ def _generate_resolution_cache_key(
     ).strip()
     if effective_backend:
         key_components.append(f"backend={effective_backend}")
-    if resolved_default_deps is not None:
-        key_components.append(
-            json.dumps(resolved_default_deps, sort_keys=True, default=str)
-        )
 
     key_string = "|".join(key_components)
     return hashlib.sha256(key_string.encode()).hexdigest()
@@ -2058,7 +2051,6 @@ def venv_resolve_deps(
         pypi_mirror,
         extra_pip_args,
         resolver_backend=cache_backend,
-        resolved_default_deps=resolved_default_deps,
     )
 
     if _should_use_resolution_cache(cache_key, clear):
