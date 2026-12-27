@@ -5,7 +5,7 @@ from unittest import mock
 
 import pytest
 
-from pipenv.exceptions import PipenvException, PipfileNotFound
+from pipenv.exceptions import PipenvException, PipfileNotFound, ResolutionFailure
 from pipenv.project import Project
 from pipenv.routines.context import RoutineContext
 from pipenv.routines.uninstall import do_uninstall
@@ -707,3 +707,101 @@ def test_uninstall_keeps_the_pins_of_pipfile_lock_with_both_formats(
     assert project.lockfile.hash() == project.pipfile.calculate_hash()
     # A file that cannot be read is written again, so the user must hear of it.
     assert ("will be written again" in capsys.readouterr().err) == warned
+
+
+def _lock_default(project, entries):
+    lock = project.lockfile.load()
+    lock["default"] = entries
+    lock["_meta"] = project.lockfile.meta()
+    project.lockfile.write(lock)
+
+
+@pytest.mark.parametrize(
+    "locked, newest, resolutions",
+    [
+        ({"version": "==1.0"}, {"version": "==2.0"}, 2),
+        ({"git": "url", "ref": "a" * 40}, {"git": "url", "ref": "b" * 40}, 2),
+        ({"version": "==1.0"}, {"version": "==1.0", "index": "pypi"}, 1),
+    ],
+    ids=["newer-version", "newer-commit", "same-version"],
+)
+def test_uninstall_resolves_the_locked_versions_if_they_are_outdated(
+    project, resolve, pip_uninstall, locked, newest, resolutions
+):
+    shared = {"version": "==1.0"}
+    _lock_default(project, {"six": shared, "idna": locked, "shared-dep": shared})
+    resolve.side_effect = [{"idna": newest}, {"idna": locked, "shared-dep": shared}]
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("six",)))
+
+    assert caught.value.code == 0
+    assert resolve.call_count == resolutions
+    kept = {"idna", "shared-dep"} if resolutions > 1 else {"idna"}
+    assert set(project.lockfile.load()["default"]) == kept
+
+
+def test_uninstall_pins_the_pipfile_entries_to_the_lock(project, resolve, pip_uninstall):
+    Path("Pipfile").write_text(
+        """\
+[docs]
+six = "*"
+Zope_Interface = {version = ">=1", extras = ["own"], index = "private"}
+idna = {git = "url", ref = "main"}
+demo = {path = "./demo"}
+new = "*"
+"""
+    )
+    locked = {
+        "six": {"version": "==1.0"},
+        "zope-interface": {"version": "==1.0", "extras": ["own", "six"]},
+        "idna": {"git": "url", "ref": "a" * 40},
+        "demo": {"path": "./demo"},
+        "shared-dep": {"version": "==1.0"},
+    }
+    lock = project.lockfile.load()
+    lock["docs"] = locked
+    project.lockfile.write(lock)
+    resolve.side_effect = [{"zope-interface": {"version": "==2.0"}}, locked]
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(
+            project,
+            RoutineContext.from_cli(
+                packages=("six",),
+                categories=("docs",),
+                pre=True,
+                pypi_mirror="https://mirror.example/simple",
+            ),
+        )
+
+    assert caught.value.code == 0
+    first, second = resolve.call_args_list
+    assert second.args[0] == {
+        "Zope_Interface": {"version": "==1.0", "extras": ["own"], "index": "private"},
+        "idna": {"git": "url", "ref": "a" * 40},
+        "demo": {"path": "./demo"},
+        "new": "*",
+    }
+    assert set(second.kwargs.pop("resolved_default_deps")) >= {"shared-dep"}
+    assert first.kwargs == second.kwargs
+    assert second.kwargs["pipfile_category"] == "docs"
+    assert second.kwargs["pre"] is True
+
+
+@pytest.mark.parametrize("error", [ResolutionFailure("gone"), RuntimeError("gone")])
+def test_uninstall_keeps_dependencies_it_cannot_check(
+    project, resolve, pip_uninstall, capsys, error
+):
+    Path("Pipfile").write_text('[packages]\n"zope.six" = "*"\nsix = "*"\nidna = "*"\n')
+    one = {"version": "==1.0"}
+    _lock_default(project, {"zope.six": one, "six": one, "idna": one, "shared-dep": one})
+    resolve.side_effect = [{"idna": {"version": "==2.0"}, "six": one}, error]
+
+    with pytest.raises(SystemExit) as caught:
+        do_uninstall(project, RoutineContext.from_cli(packages=("zope-six", "six")))
+
+    assert caught.value.code == 0
+    # idna still needs six.
+    assert set(project.lockfile.load()["default"]) == {"idna", "six", "shared-dep"}
+    assert "Could not resolve the locked versions: " in capsys.readouterr().err

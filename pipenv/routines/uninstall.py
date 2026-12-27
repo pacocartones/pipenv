@@ -2,9 +2,11 @@ import shutil
 import sys
 from contextlib import suppress
 from dataclasses import replace
+from functools import partial
 
 from pipenv import exceptions
 from pipenv.patched.pip._internal.utils.misc import get_runnable_pip
+from pipenv.patched.pip._vendor.packaging.utils import canonicalize_name
 from pipenv.patched.pip._vendor.rich.markup import escape as rich_escape
 from pipenv.project import Project
 from pipenv.routines.context import RoutineContext
@@ -107,6 +109,55 @@ def _read_lock(project: Project, all_dev: bool):
     except LockfileCorruptException:
         return pylock
     return pipfile_lock if pylock[1] is None or pipfile_lock[1] == current else pylock
+
+
+def _locked_version(entry):
+    """Return what identifies the version of a lock entry, if it has one."""
+    if not isinstance(entry, dict):
+        return {}
+    return {key: entry[key] for key in ("version", "ref") if entry.get(key)}
+
+
+def _pin_to_lock(packages, locked):
+    """Return Pipfile entries that ask for the locked versions."""
+    versions = {canonicalize_name(name): _locked_version(locked[name]) for name in locked}
+    pinned = {}
+    for name, entry in packages.items():
+        version = versions.get(canonicalize_name(name))
+        if version:
+            entry = {**(entry if isinstance(entry, dict) else {}), **version}
+        pinned[name] = entry
+    return pinned
+
+
+def _unused_dependencies(packages, locked, resolved, named, resolve):
+    """Return the locked packages that the Pipfile no longer needs.
+
+    ``resolved`` has the newest versions, which can need less than the locked
+    ones. If they differ, resolve the locked versions too.
+    """
+    unused = [dep for dep in locked if dep not in resolved]
+    outdated = any(
+        _locked_version(resolved[dep]).items() - _locked_version(locked[dep]).items()
+        for dep in locked
+        if dep in resolved
+    )
+    if not unused or not outdated:
+        return unused
+    try:
+        needed = resolve(_pin_to_lock(packages, locked), resolved_default_deps=locked)
+    except (exceptions.PipenvException, RuntimeError) as exc:
+        err.print(
+            f"Could not resolve the locked versions: {exc}\n"
+            "The named packages are removed from the lockfile, but it may keep other "
+            "packages that are no longer used. Run pipenv lock to update it.",
+            style="yellow",
+            markup=False,
+            emoji=False,
+        )
+        named = {canonicalize_name(name) for name in named}
+        return [dep for dep in unused if canonicalize_name(dep) in named]
+    return [dep for dep in unused if dep not in needed]
 
 
 def do_uninstall(project: Project, ctx: RoutineContext):
@@ -272,35 +323,30 @@ def do_uninstall(project: Project, ctx: RoutineContext):
             # Resolve once, after every named package is gone from the Pipfile: one of
             # them may be the reason why the others do not resolve.
             updated_packages = project.pipfile.get_section(pipfile_category)
-            resolved_lock_data = venv_resolve_deps(
-                updated_packages,
+            resolve = partial(
+                venv_resolve_deps,
                 which=project.venv_locator._which,
                 project=project,
-                lockfile={},
                 pipfile_category=pipfile_category,
                 pre=pre,
                 allow_global=system,
                 pypi_mirror=pypi_mirror,
                 resolver_backend=resolver,
             )
+            resolved_lock_data = resolve(updated_packages, lockfile={})
 
-            # Determine which dependencies are no longer needed
-            try:
-                current_lock_data = lockfile_content[category]
-                if current_lock_data:
-                    deps_to_remove = [
-                        dep for dep in current_lock_data if dep not in resolved_lock_data
-                    ]
-                    # Remove unnecessary dependencies from Pipfile and lockfile
-                    for dep in deps_to_remove:
-                        if (
-                            category in lockfile_content
-                            and dep in lockfile_content[category]
-                        ):
-                            del lockfile_content[category][dep]
-                            shortened = True
-            except KeyError:
-                pass  # No lockfile data for this category
+            # Remove the dependencies that are no longer needed from the lockfile
+            current_lock_data = lockfile_content.get(category)
+            if current_lock_data:
+                for dep in _unused_dependencies(
+                    updated_packages,
+                    current_lock_data,
+                    resolved_lock_data,
+                    package_names.values(),
+                    partial(resolve, lockfile={}),
+                ):
+                    del current_lock_data[dep]
+                    shortened = True
 
         # The dev-only path already committed the lock above.
         # Without a lock there is nothing to update; an empty one would look valid.
