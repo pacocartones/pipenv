@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from pipenv.utils.shell import temp_environ
-from tests.integration.package_fixtures import add_to_index
+from tests.integration.package_fixtures import add_to_index, write_wheel
 
 
 @pytest.mark.install
@@ -73,6 +73,49 @@ def test_failed_uninstall_keeps_pipfile_and_lock(pipenv_instance_pypi, tmp_path)
 
         result = p.pipenv("verify")
         assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.uninstall
+@pytest.mark.install
+@pytest.mark.parametrize("resolver", ["pip", "pure-python"])
+def test_uninstall_keeps_what_the_locked_versions_need(
+    pipenv_instance_pypi, tmp_path, resolver
+):
+    index = tmp_path / "simple"
+    add_to_index(index, "keptleaf", "1.0", requires=["middep"])
+    add_to_index(index, "middep", "1.0", requires=["shareddep"])
+    add_to_index(index, "shareddep", "1.0")
+    add_to_index(index, "goneleaf", "1.0", requires=["gonedep"])
+    add_to_index(index, "gonedep", "1.0")
+
+    with pipenv_instance_pypi(index_url=index.as_uri()) as p:
+        wheel = write_wheel(Path(p.path), "demo", "1.0", requires=["keptleaf"])
+        with open(p.pipfile_path, "w") as f:
+            f.write(
+                f"""
+[[source]]
+url = "{index.as_uri()}"
+verify_ssl = true
+name = "local"
+
+[packages]
+demo = {{path = "./{wheel.name}"}}
+goneleaf = "*"
+                """.strip()
+            )
+        result = p.pipenv("install")
+        assert result.returncode == 0, result.stderr
+        locked = p.lockfile["default"]
+
+        # The newest keptleaf needs nothing, but the lock keeps 1.0. The newest
+        # middep needs the package that is being removed, but the lock keeps 1.0.
+        add_to_index(index, "keptleaf", "2.0")
+        add_to_index(index, "middep", "2.0", requires=["goneleaf"])
+        result = p.pipenv(f"uninstall goneleaf --resolver {resolver}")
+        assert result.returncode == 0, result.stderr
+        assert p.lockfile["default"] == {
+            name: locked[name] for name in ("demo", "keptleaf", "middep", "shareddep")
+        }
 
 
 @pytest.mark.uninstall
