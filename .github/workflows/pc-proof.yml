@@ -1,0 +1,40 @@
+# Fork-only proof, never sent upstream. scripts/fork_proof.py --kit py fills the @...@ and pushes this file alone to a new
+# branch of our fork, beside proof_kit.py (its docstring says what each part checks).
+name: pc-proof
+on:
+  push:
+    branches: ["pc/respuestas-43-proof"]
+permissions:
+  contents: read
+env:
+  KIT: py
+  BASE: "3491469c27758d3d95da4dfa78cea1033eb29d7d"
+  RED: "ed8dd79fbc921245b798a1c2b90d126e86306b93"
+  GREEN: "9a71e601876ffb703e21a2350665f852ca2b1385"
+  REVERT: "98279366dd6f34970bce943e7c59d3be473dfa44"
+  MUTATION: ""
+  SETUP: "git submodule update -q --init --recursive && python -m pip install -q --upgrade pip setuptools wheel && python -m pip install -q -e \".[tests,dev]\" pytest-cov pytz semver parse"
+  RUNNER: "python -m pytest"
+  TEST: "-ra tests/unit/test_verify_artifacts.py -k 'legacy_lock_needs or without_name_uses or missing_wheel_is_missing'"
+  REASON: "'(hash-membership|unverifiable)', 0\\) == \\('(missing|verified)', "
+  REPEAT: "10"
+  SUITE: "python -m pytest -ra -n auto tests/unit tests/integration/test_supply_chain_acceptance.py"
+  CASES: "cases.py"
+jobs:
+  proof:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["alone", "suite-red", "suite-green", "cases"]
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: kit, persist-credentials: false}
+      - uses: actions/checkout@v7
+        with: {path: src, ref: "9a71e601876ffb703e21a2350665f852ca2b1385", fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.13"}
+      - run: /usr/bin/python3 -X utf8 "$GITHUB_WORKSPACE/kit/proof_kit.py" "${{ matrix.part }}"
+        working-directory: src
