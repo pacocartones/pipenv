@@ -76,6 +76,32 @@ def test_failed_uninstall_keeps_pipfile_and_lock(pipenv_instance_pypi, tmp_path)
 
 
 @pytest.mark.uninstall
+@pytest.mark.install
+def test_uninstall_keeps_what_the_locked_versions_need(pipenv_instance_pypi, tmp_path):
+    index = tmp_path / "simple"
+    add_to_index(index, "keptleaf", "1.0", requires=["middep"])
+    add_to_index(index, "middep", "1.0", requires=["shareddep"])
+    add_to_index(index, "shareddep", "1.0")
+    add_to_index(index, "goneleaf", "1.0", requires=["gonedep"])
+    add_to_index(index, "gonedep", "1.0")
+
+    with pipenv_instance_pypi(index_url=index.as_uri()) as p:
+        p._pipfile.install("keptleaf", "*")
+        p._pipfile.install("goneleaf", "*")
+        result = p.pipenv("install")
+        assert result.returncode == 0, result.stderr
+        locked = p.lockfile["default"]
+
+        # The newest keptleaf needs nothing, but the lock keeps 1.0.
+        add_to_index(index, "keptleaf", "2.0")
+        result = p.pipenv("uninstall goneleaf")
+        assert result.returncode == 0, result.stderr
+        assert p.lockfile["default"] == {
+            name: locked[name] for name in ("keptleaf", "middep", "shareddep")
+        }
+
+
+@pytest.mark.uninstall
 def test_uninstall_real_package(pipenv_instance_file_pypi):
     # Originally used "Django" specifically (needed a real functional
     # package, and our extra_pypi stub Django wheels are metadata-only

@@ -5,11 +5,13 @@ from dataclasses import replace
 
 from pipenv import exceptions
 from pipenv.patched.pip._internal.utils.misc import get_runnable_pip
+from pipenv.patched.pip._vendor.packaging.utils import canonicalize_name
 from pipenv.patched.pip._vendor.rich.markup import escape as rich_escape
 from pipenv.project import Project
 from pipenv.routines.context import RoutineContext
 from pipenv.routines.install import restore_project_files, snapshot_locks
 from pipenv.routines.lock import do_lock
+from pipenv.routines.update import get_reverse_dependencies
 from pipenv.utils import console, err
 from pipenv.utils.dependencies import (
     BAD_PACKAGES,
@@ -107,6 +109,47 @@ def _read_lock(project: Project, all_dev: bool):
     except LockfileCorruptException:
         return pylock
     return pipfile_lock if pylock[1] is None or pipfile_lock[1] == current else pylock
+
+
+def _is_outdated(entry, resolved) -> bool:
+    if not isinstance(resolved, dict):
+        return False
+    return any(
+        resolved.get(key) and resolved[key] != entry.get(key) for key in ("version", "ref")
+    )
+
+
+def _unused_dependencies(project: Project, locked, resolved, named, system=False):
+    """Return the locked packages that no package left in the lock needs.
+
+    ``resolved`` has the newest versions, which can need less than the locked
+    ones. The installed metadata says what the locked versions need.
+    """
+    unused = [dep for dep in locked if dep not in resolved]
+    outdated = {
+        canonicalize_name(dep)
+        for dep, entry in locked.items()
+        if dep in resolved and _is_outdated(entry, resolved[dep])
+    }
+    if not unused or not outdated:
+        return unused
+    try:
+        dependents = get_reverse_dependencies(project, system=system)
+    except (exceptions.PipenvException, OSError, RuntimeError):
+        err.print(
+            "Could not read what the installed packages need. The lockfile may keep "
+            "packages that are no longer used. Run pipenv lock to remove them.",
+            style="yellow",
+        )
+        named = {canonicalize_name(name) for name in named}
+        return [dep for dep in unused if canonicalize_name(dep) in named]
+    return [
+        dep
+        for dep in unused
+        if outdated.isdisjoint(
+            parent for parent, _ in dependents.get(canonicalize_name(dep), ())
+        )
+    ]
 
 
 def do_uninstall(project: Project, ctx: RoutineContext):
@@ -288,9 +331,13 @@ def do_uninstall(project: Project, ctx: RoutineContext):
             try:
                 current_lock_data = lockfile_content[category]
                 if current_lock_data:
-                    deps_to_remove = [
-                        dep for dep in current_lock_data if dep not in resolved_lock_data
-                    ]
+                    deps_to_remove = _unused_dependencies(
+                        project,
+                        current_lock_data,
+                        resolved_lock_data,
+                        package_names.values(),
+                        system=system,
+                    )
                     # Remove unnecessary dependencies from Pipfile and lockfile
                     for dep in deps_to_remove:
                         if (
